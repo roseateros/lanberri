@@ -1,0 +1,48 @@
+name: Daily job data
+
+on:
+  schedule:
+    - cron: "15 5 * * *"   # every day 05:15 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["data/**", "site/**", ".github/workflows/data.yml"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build data
+        env:
+          # Reuse yesterday's items for any source that is down today.
+          PREV_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/v1/
+        run: node data/build-data.mjs public
+      - name: Add website
+        run: cp -r site/. public/ && touch public/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
