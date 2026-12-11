@@ -3,3 +3,4 @@ public/
 .DS_Store
 # The Android app source stays private (local only)
 android/
+release/

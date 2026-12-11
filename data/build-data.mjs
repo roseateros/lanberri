@@ -55,6 +55,9 @@ function cleanText(s, max = DESC_MAX) {
     .replace(/[ \t ]+/g, " ")
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
+    .replace(/([a-zà-ÿ)])\.{1,2}([A-ZÀ-Ý])/g, "$1. $2")
+    .replace(/\.\.(\s)/g, ".$1")
+    .replace(/([a-zà-ÿ]):([A-ZÀ-Ý])/g, "$1: $2")
     .trim();
   if (t.length > max) t = t.slice(0, max).replace(/\s+\S*$/, "") + "…";
   return t;
@@ -132,7 +135,7 @@ async function lanbide() {
       return {
         i: "lb-" + o.codigo,
         s: "lanbide",
-        t: titleCase(o.desEmpleo),
+        t: cleanTitle(titleCase(o.desEmpleo)),
         d: cleanText(o.desPuesto),
         m: titleCase(o.municipio),
         p: prov,
@@ -149,6 +152,28 @@ function xmlField(block, tag) {
   return decodeEntities(m[1].replace(/^<!\[CDATA\[|\]\]>$/g, "")).trim();
 }
 
+// "PEÓN (REF:PE)" -> "Peón"; also collapses double spaces.
+function cleanTitle(t) {
+  return (t || "").replace(/\s*\((ref|codi|cod)[^)]*\)\s*/gi, " ").replace(/[.,]?\s*Ref\.?\s*[\w-]*\d[\w-]*\s*$/i, "").replace(/\s{2,}/g, " ").trim();
+}
+
+// "Disponibilitat de vehicle, Permisos de conduir: b. català (parlat Mitjà, escrit Mitjà), espanyol (…)"
+// -> one requirement per line: "Vehicle propi", "Permís de conduir: B", "Idiomes: català (…), espanyol (…)"
+function socRequirements(raw) {
+  let t = cleanText(raw, 400);
+  if (!t) return "";
+  const lines = [];
+  t = t.replace(/Disponibilitat de vehicle,?\s*/i, () => { lines.push("Disponibilitat de vehicle"); return ""; });
+  t = t.replace(/Permisos de conduir:\s*([a-z0-9+ ,]+?)(?:\.\s+|$)/i, (_, c) => {
+    lines.push("Permís de conduir: " + c.trim().toUpperCase()); return "";
+  });
+  const langs = t.match(/(?:[a-zàèéíòóúç]+ \(parlat [^)]*\)(?:,\s*)?)+/i);
+  if (langs) { lines.push("Idiomes: " + langs[0].replace(/,\s*$/, "")); t = t.replace(langs[0], ""); }
+  t = t.replace(/^[\s.,]+|[\s.,]+$/g, "");
+  if (t) lines.push(t);
+  return lines.join("\n");
+}
+
 async function feinaActiva() {
   const bytes = await fetchRaw("https://feinaactiva.gencat.cat/api/offers/offers-xml");
   const xml = new TextDecoder("utf-8").decode(bytes);
@@ -158,14 +183,15 @@ async function feinaActiva() {
     if (xmlField(b, "status") && xmlField(b, "status") !== "PUBLISHED") continue;
     const min = xmlField(b, "salaryMin"), max = xmlField(b, "salaryMax");
     const salary = min && max && min !== max ? `${min} – ${max} €` : min || max ? `${min || max} €` : "";
-    const parts = [cleanText(xmlField(b, "content"), 450)];
-    const req = cleanText(xmlField(b, "requirements"), 200);
-    if (req) parts.push(req);
+    const req = socRequirements(xmlField(b, "requirements"));
     out.push({
       i: "fa-" + xmlField(b, "id"),
       s: "soc",
-      t: titleCase(xmlField(b, "title")),
-      d: parts.join("\n\n"),
+      t: cleanTitle(titleCase(xmlField(b, "title"))),
+      d: cleanText(xmlField(b, "content"), 1500),
+      e: cleanText(xmlField(b, "experience"), 700),
+      y: cleanText(xmlField(b, "studies").replace(/[•\t]+/g, " "), 200),
+      q: req,
       c: xmlField(b, "company"),
       m: titleCase(xmlField(b, "city")),
       p: titleCase(xmlField(b, "region")),
@@ -194,7 +220,7 @@ async function ecyl() {
       return {
         i: "cyl-" + o.identificador,
         s: "ecyl",
-        t: titleCase(o.titulo),
+        t: cleanTitle(titleCase(o.titulo)),
         d: desc,
         m: o.localidad_asset0 || "",
         p: o.provincia === "Otra" ? "" : o.provincia || "",
@@ -385,7 +411,23 @@ const byDateDesc =(a, b) => (b.f || "").localeCompare(a.f || "") || a.i.localeCo
 const dedupe = (arr) => [...new Map(arr.map((x) => [x.i, x])).values()];
 const strip = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v != null));
 
-const jobs = dedupe([...lb.items, ...fa.items, ...cyl.items]).sort(byDateDesc).map(strip);
+// Newest first; within the same day, alternate sources so one region does not fill the top of the list.
+function mixByDay(items) {
+  const byDay = new Map();
+  for (const it of items.sort(byDateDesc)) {
+    if (!byDay.has(it.f)) byDay.set(it.f, new Map());
+    const src = byDay.get(it.f);
+    if (!src.has(it.s)) src.set(it.s, []);
+    src.get(it.s).push(it);
+  }
+  const out = [];
+  for (const src of byDay.values()) {
+    const lists = [...src.values()];
+    for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]);
+  }
+  return out;
+}
+const jobs = mixByDay(dedupe([...lb.items, ...fa.items, ...cyl.items])).map(strip);
 const pub = dedupe(bo.items).sort(byDateDesc).map(strip);
 const updated = new Date().toISOString();
 
