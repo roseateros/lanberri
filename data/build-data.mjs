@@ -154,7 +154,11 @@ function xmlField(block, tag) {
 
 // "PEÓN (REF:PE)" -> "Peón"; also collapses double spaces.
 function cleanTitle(t) {
-  return (t || "").replace(/\s*\((ref|codi|cod)[^)]*\)\s*/gi, " ").replace(/[.,]?\s*Ref\.?\s*[\w-]*\d[\w-]*\s*$/i, "").replace(/\s{2,}/g, " ").trim();
+  return (t || "")
+    .replace(/\s*\((ref|codi|cod|oferta|n[º°]\s*oferta)[^)]*\)\s*/gi, " ")
+    .replace(/[_\s-]+\d{4,6}\s*$/, "")
+    .replace(/\s*\(\d{3,}[\w-]*\)\s*/g, " ")
+    .replace(/[.,]?\s*Ref\.?\s*$/i, "").replace(/[.,]?\s*Ref\.?\s*[\w-]*\d[\w-]*\s*$/i, "").replace(/\s{2,}/g, " ").trim();
 }
 
 // "Disponibilitat de vehicle, Permisos de conduir: b. català (parlat Mitjà, escrit Mitjà), espanyol (…)"
@@ -174,6 +178,37 @@ function socRequirements(raw) {
   return lines.join("\n");
 }
 
+// "Experiència 2 anys" -> 24, "Experiència 6 mesos" -> 6, nothing -> 0 (no experience asked).
+function experienceMonths(raw) {
+  const m = /Experi[eè]ncia\s+(\d+)\s+(anys?|mes(?:os)?)/i.exec(raw || "");
+  if (!m) return 0;
+  return /^any/i.test(m[2]) ? parseInt(m[1], 10) * 12 : parseInt(m[1], 10);
+}
+
+// Job family guessed from the title (Spanish, Catalan and some Basque words). First match wins.
+const CATEGORIES = [
+  ["it", /informatic|programador|desarroll|desenvolup|software|analista|sistemes|sistemas|devops|ciberseg|data scien|front.?end|back.?end|full.?stack|tecnic.? de suport|soporte tecnico|\bweb\b/],
+  ["health", /enfermer|infermer|medic|metge|facultatiu|farmac|fisioter|odonto|dentist|higienista|sanitari|celador|zelador|auxiliar de clinica|auxiliar d.?infermeria|tecnic.? en cures|psicolog|logoped|optic|veterinari|radiolog|matron|llevador/],
+  ["social", /dependencia|gerocultor|cuidador|cuidadora|atencio a (les )?persones|atencion a personas|educador.? social|treballador.? social|trabajador.? social|integracio social|integracion social|ajuda a domicili|ayuda a domicilio|serveis a la comunitat|monitor|vetllador|acompany|orientador|insercio|inclusio|prospector|integrador|ocupacio juvenil|empleo juvenil|activitat fisica|actividad fisica|esport|deport|orientacio|orientacion|prospeccio|intermediacio|dinamitzador|dinamizador|convivencia|innovacio social|habitatge|vivienda/],
+  ["education", /profesor|professor|docent|maestr|mestre|educador.? infantil|formador|tutor|irakasle|logopeda escolar|tecnic.? (en )?educacio infantil/],
+  ["hospitality", /cocin|cuiner|cuina|camarer|cambrer|hostel|restaura|pizz|barra|hotel|recepcionista d.?hotel|pastis|pasteler|ajudant de cuina|friegaplat|rentaplat|sommelier|catering|cafeter/],
+  ["cleaning", /limpi|neteja|netejador|garbiketa|lavander|bugader|camarer.? de pis/],
+  ["sales", /dependent|vendedor|venedor|comercial|cajer|caixer|reponedor|reposador|tienda|botiga|atencio al client|atencion al cliente|atencio al public|atencion al publico|atencion cliente|atencio client|assessor de servei|taquill|teleoperador|carnicer|carnisser|peixater|pescader|fruiter|panader|forner|charcuter|xarcuter/],
+  ["office", /administratiu|administrativ|auxiliar administrati|recepcionista|secretari|comptable|contable|gestor|oficina|recursos humans|recursos humanos|nomines|nominas|economista|jurid|advocat|abogad|lletrat|letrad|marqueting|marketing|seleccio|talent|\\bprl\\b|costes|costos|finques|fincas|comptabilitat|contabilidad|finances|finanzas|administracio|administracion|enquestador|encuestador|adminstrativ|archiv|arxiv|relaciones laborales|relacions laborals|auditor/],
+  ["construction", /alban|paleta|encofrad|electricista|fontaner|lampista|pintor|carpinter|fuster|soldador|construcc|obra|instal.?lador|instalador|climatitz|climatiz|enguixador|escayol|cristaller|manteniment d.?edificis|arquitect|enginyer.? de camins|topograf|peon|peo |marmol|marbre|electricitat|electricidad|polivalent|canales pluviales|oficial 1|oficial de 1|serraller|cerrajer|infraestructur/],
+  ["transport", /conductor|xofer|chofer|repartid|transportist|camion|autobus|taxista|missatger|mensajer|carretiller|mozo de almacen|mosso de magatzem|magatzem|almacen|logistic|preparador.? de comandes|preparador.? de pedidos/],
+  ["industry", /operari|operador.? de maquin|mecanic|montador|muntador|produccio|produccion|envasad|fabric|torner|fresador|matricer|electromecanic|manteniment|mantenimiento|taller|calderer|tecnic.? de qualitat|tecnico de calidad|enginyer|ingenier/],
+  ["agriculture", /agricol|agrari|jardiner|ramader|ganader|forestal|temporer|vinya|viña|poda|granja|peo agricola|peon agricola/],
+  ["security", /vigilant|seguretat|seguridad|socorrista|escolta|porter|conserje|consergeria/],
+];
+function categoryOf(title) {
+  // "Educador/a Social (H/D)" -> "educador social"
+  const t = norm(title).replace(/\((h|m)\/[dmh]\)/g, " ").replace(/\/[a-z]{1,5}\b/g, "").replace(/\s+/g, " ");
+  for (const [key, re] of CATEGORIES) if (re.test(t)) return key;
+  return "other";
+}
+const REMOTE = /teletrabajo|teletreball|telelan|remoto|remot\b|en remot|home office|hibrid|h[ií]brid/i;
+
 async function feinaActiva() {
   const bytes = await fetchRaw("https://feinaactiva.gencat.cat/api/offers/offers-xml");
   const xml = new TextDecoder("utf-8").decode(bytes);
@@ -192,6 +227,8 @@ async function feinaActiva() {
       e: cleanText(xmlField(b, "experience"), 700),
       y: cleanText(xmlField(b, "studies").replace(/[•\t]+/g, " "), 200),
       q: req,
+      xm: experienceMonths(xmlField(b, "experience")),
+      dz: /^s[ií]/i.test(xmlField(b, "disability")) ? 1 : "",
       c: xmlField(b, "company"),
       m: titleCase(xmlField(b, "city")),
       p: titleCase(xmlField(b, "region")),
@@ -474,7 +511,9 @@ function mixByDay(items) {
   }
   return out;
 }
-const jobs = mixByDay(dedupe([...lb.items, ...fa.items, ...cyl.items])).map(strip);
+const jobs = mixByDay(dedupe([...lb.items, ...fa.items, ...cyl.items]))
+  .map((x) => ({ ...x, cat: categoryOf(x.t), rw: REMOTE.test(x.t + " " + (x.d || "")) ? 1 : "" }))
+  .map(strip);
 const pub = mixByDay(dedupe([...eus.items, ...bo.items])).map(strip);
 const updated = new Date().toISOString();
 
