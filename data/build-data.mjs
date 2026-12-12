@@ -333,6 +333,45 @@ function shortBoeTitle(t) {
   return s.length >= 12 ? s : t;
 }
 
+// Open Data Euskadi – public-sector job calls collected by the IVAP (Basque and some other administrations).
+// Only calls whose application deadline has not passed.
+async function euskadiPublic() {
+  const bytes = await fetchRaw("https://opendata.euskadi.eus/contenidos/ds_rrhh/empleo_publico_otras_ope/opendata/ofertas.json");
+  const list = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+  const today = new Date().toISOString().slice(0, 10);
+  const PV = { "bizkaia": "Bizkaia", "gipuzkoa": "Gipuzkoa", "alava": "Araba/Álava", "araba": "Araba/Álava", "araba/alava": "Araba/Álava" };
+  return list
+    .map((o) => ({ o, start: dmyToIso(o.rrhhStartDate), end: dmyToIso(o.rrhhEndDate) }))
+    .filter(({ o, start, end }) => o.documentName && end && end >= today && start)
+    .map(({ o, start, end }) => {
+      const terr = norm(o.rrhhTerritory).replace(/^comunidad autonoma (de|del) /, "").replace(/^comunidad foral de /, "");
+      const prov = PV[terr] || PV[norm(o.territory)] || "";
+      const region = prov || terr === "pais vasco" ? "PV" : CCAA_NAMES[terr] || CCAA_NAMES[norm(o.rrhhTerritory)] || findRegion(o.rrhhSponsor) || "";
+      const vac = parseInt(o.rrhhVacancies, 10);
+      const rules = /href="([^"]+)"/.exec(o.rrhhRules || "")?.[1] || "";
+      const desc = [cleanText(o.documentDescription), vac > 0 ? `Plazas: ${vac}` : ""].filter(Boolean).join("\n\n");
+      const id =
+        /contenidos\/empleo_publico\/([^/]+)\//.exec(o.physicalUrl || o.dataXML || "")?.[1] ||
+        /empleo_publico\/([^/]+)\/web/.exec(o.friendlyUrl || "")?.[1] ||
+        norm(o.documentName + "-" + o.rrhhSponsor + "-" + o.rrhhEndDate).replace(/[^a-z0-9]+/g, "-").slice(0, 80);
+      return {
+        i: "eus-" + id,
+        s: "euskadi",
+        t: cleanTitle(o.documentName.replace(/\.$/, "")),
+        d: desc,
+        c: titleCase(o.rrhhSponsor),
+        g: o.rrhhType || "",
+        m: o.municipality || "",
+        p: prov,
+        r: region,
+        f: start > today ? today : start,
+        z: end,
+        u: o.friendlyUrl || o.physicalUrl,
+        x: rules.startsWith("http") ? rules.replace(/^http:/, "https:") : "",
+      };
+    });
+}
+
 // ---------- main ----------
 
 const SOURCES = {
@@ -357,6 +396,13 @@ const SOURCES = {
     licenceUrl: "https://creativecommons.org/licenses/by/4.0/",
     region: "CL",
   },
+  euskadi: {
+    name: "Open Data Euskadi – Empleo público (IVAP)",
+    dataset: "https://opendata.euskadi.eus/catalogo/-/empleo-publico-otras-ope/",
+    licence: "CC BY 4.0",
+    licenceUrl: "https://creativecommons.org/licenses/by/4.0/",
+    region: "PV",
+  },
   boe: {
     name: "Boletín Oficial del Estado (BOE) – Oposiciones y concursos",
     dataset: "https://www.boe.es/datosabiertos/",
@@ -378,11 +424,12 @@ async function run(name, fn) {
   }
 }
 
-const [lb, fa, cyl, bo] = await Promise.all([
+const [lb, fa, cyl, bo, eus] = await Promise.all([
   run("lanbide", lanbide),
   run("soc", feinaActiva),
   run("ecyl", ecyl),
   run("boe", boe),
+  run("euskadi", euskadiPublic),
 ]);
 
 // If a source is down today, keep yesterday's offers from the published files
@@ -399,7 +446,7 @@ if (PREV_BASE) {
       prev[file] = [];
     }
   }
-  for (const [name, r, file] of [["lanbide", lb, "jobs.json"], ["soc", fa, "jobs.json"], ["ecyl", cyl, "jobs.json"], ["boe", bo, "public.json"]]) {
+  for (const [name, r, file] of [["lanbide", lb, "jobs.json"], ["soc", fa, "jobs.json"], ["ecyl", cyl, "jobs.json"], ["boe", bo, "public.json"], ["euskadi", eus, "public.json"]]) {
     if (r.ok) continue;
     r.items = prev[file].filter((x) => x.s === name);
     r.stale = r.items.length > 0;
@@ -428,10 +475,10 @@ function mixByDay(items) {
   return out;
 }
 const jobs = mixByDay(dedupe([...lb.items, ...fa.items, ...cyl.items])).map(strip);
-const pub = dedupe(bo.items).sort(byDateDesc).map(strip);
+const pub = mixByDay(dedupe([...eus.items, ...bo.items])).map(strip);
 const updated = new Date().toISOString();
 
-const results = { lanbide: lb, soc: fa, ecyl: cyl, boe: bo };
+const results = { lanbide: lb, soc: fa, ecyl: cyl, boe: bo, euskadi: eus };
 const meta = {
   updated,
   sources: Object.entries(SOURCES).map(([id, s]) => ({
