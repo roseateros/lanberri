@@ -413,7 +413,7 @@ async function euskadiPublic() {
 
 const SOURCES = {
   lanbide: {
-    name: "Lanbide – Servicio Vasco de Empleo",
+    name: "Open Data Euskadi – Ofertas de empleo",
     dataset: "https://opendata.euskadi.eus/catalogo/-/ofertas-de-empleo-de-lanbide/",
     licence: "CC BY 4.0",
     licenceUrl: "https://creativecommons.org/licenses/by/4.0/",
