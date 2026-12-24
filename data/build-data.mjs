@@ -8,7 +8,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const OUT = process.argv[2] || "out";
-const UA = "LanBerri-data/1.0 (open data reuse; +https://lanberri.pages.dev)";
+const UA = "LanBerri-data/1.0 (open data reuse; +https://roseateros.github.io/lanberri/)";
 const DESC_MAX = 600;
 const MAX_AGE_DAYS = 60;      // regional private offers older than this are dropped
 const BOE_DAYS = 30;          // public-sector calls from the last N days of the BOE
@@ -72,7 +72,17 @@ function titleCase(s) {
     .toLowerCase()
     .split(/(\s+|\/|-|\()/)
     .map((w, i) => (i > 0 && small.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
-    .join("");
+    .join("")
+    .replace(/(\s)([DL])'(\p{L})/gu, (_, sp, a, c) => sp + a.toLowerCase() + "'" + c.toUpperCase());
+}
+
+// "Escala, L'" -> "L'Escala", "Hospitalet de Llobregat, L'" -> "L'Hospitalet de Llobregat", "Garriga, La" -> "La Garriga"
+function placeName(s) {
+  const t = titleCase(s);
+  const m = /^(.+?),\s*(l'|el|la|els|les|lo|los|las|o|a|es|sa|ses)$/i.exec(t);
+  if (!m) return t;
+  const art = m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase();
+  return art.endsWith("'") ? art + m[1] : art + " " + m[1];
 }
 
 function dmyToIso(s) {
@@ -137,7 +147,7 @@ async function lanbide() {
         s: "lanbide",
         t: cleanTitle(titleCase(o.desEmpleo)),
         d: cleanText(o.desPuesto),
-        m: titleCase(o.municipio),
+        m: placeName(o.municipio),
         p: prov,
         r: regionOfProvince(o.provincia) || (o.pais && norm(o.pais) !== "espana" ? "XX" : ""),
         f: dmyToIso(o.fecPub),
@@ -230,7 +240,7 @@ async function feinaActiva() {
       xm: experienceMonths(xmlField(b, "experience")),
       dz: /^s[ií]/i.test(xmlField(b, "disability")) ? 1 : "",
       c: xmlField(b, "company"),
-      m: titleCase(xmlField(b, "city")),
+      m: placeName(xmlField(b, "city")),
       p: titleCase(xmlField(b, "region")),
       r: regionOfProvince(xmlField(b, "region")),
       f: dmyToIso(xmlField(b, "date")),
@@ -472,8 +482,15 @@ const [lb, fa, cyl, bo, eus] = await Promise.all([
 // If a source is down today, keep yesterday's offers from the published files
 // (PREV_BASE = base URL of the live data, e.g. https://example.pages.dev/v1/).
 const PREV_BASE = process.env.PREV_BASE;
+let prevMeta = null;
 if (PREV_BASE) {
   const prev = {};
+  try {
+    const b = await fetchRaw(PREV_BASE + "meta.json", { tries: 2 });
+    prevMeta = b ? JSON.parse(new TextDecoder().decode(b)) : null;
+  } catch (e) {
+    console.warn("previous meta.json", e.message);
+  }
   for (const file of ["jobs.json", "public.json"]) {
     try {
       const b = await fetchRaw(PREV_BASE + file, { tries: 2 });
@@ -485,7 +502,9 @@ if (PREV_BASE) {
   }
   for (const [name, r, file] of [["lanbide", lb, "jobs.json"], ["soc", fa, "jobs.json"], ["ecyl", cyl, "jobs.json"], ["boe", bo, "public.json"], ["euskadi", eus, "public.json"]]) {
     if (r.ok) continue;
-    r.items = prev[file].filter((x) => x.s === name);
+    // Old copies still age out: offers past MAX_AGE_DAYS and calls whose deadline has passed are dropped.
+    const since = daysAgo(MAX_AGE_DAYS), today = daysAgo(0);
+    r.items = prev[file].filter((x) => x.s === name && (x.f || "") >= since && (!x.z || x.z >= today));
     r.stale = r.items.length > 0;
     console.log(`${name}: reusing ${r.items.length} items from the previous build`);
   }
@@ -493,7 +512,12 @@ if (PREV_BASE) {
 
 const byDateDesc =(a, b) => (b.f || "").localeCompare(a.f || "") || a.i.localeCompare(b.i);
 const dedupe = (arr) => [...new Map(arr.map((x) => [x.i, x])).values()];
-const strip = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v != null));
+// Only web links reach the app (the feeds are third-party data).
+const safeUrl = (u) => (/^https?:\/\/[^\s]+$/i.test(u || "") ? u : "");
+const strip = (o) =>
+  Object.fromEntries(
+    Object.entries({ ...o, u: safeUrl(o.u), x: safeUrl(o.x) }).filter(([, v]) => v !== "" && v != null),
+  );
 
 // Newest first; within the same day, alternate sources so one region does not fill the top of the list.
 function mixByDay(items) {
@@ -526,6 +550,8 @@ const meta = {
     ok: results[id].ok,
     stale: !!results[id].stale,
     count: results[id].items.length,
+    // When this source last answered; lets the app say how old reused data is.
+    lastOk: results[id].ok ? updated : prevMeta?.sources?.find((p) => p.id === id)?.lastOk || "",
   })),
 };
 
